@@ -411,19 +411,23 @@ function createGitHubSCM(): SCM {
       let checks: CICheck[];
       try {
         checks = await this.getCIChecks(pr);
-      } catch {
-        // Before fail-closing, check if the PR is merged/closed —
+      } catch (err) {
+        // Before propagating, check if the PR is merged/closed —
         // GitHub may not return check data for those, and reporting
         // "failing" for a merged PR is wrong.
         try {
           const state = await this.getPRState(pr);
           if (state === "merged" || state === "closed") return "none";
         } catch {
-          // Can't determine state either; fall through to fail-closed.
+          // Can't determine state either; fall through to propagate.
         }
-        // Fail closed for open PRs: report as failing rather than
-        // "none" (which getMergeability treats as passing).
-        return "failing";
+        // Propagate the error so callers (lifecycle manager, dashboard)
+        // can decide how to handle it — e.g. preserve current status
+        // rather than falsely reporting CI as "failing".
+        // Previously this returned "failing" (fail-closed), which caused
+        // false CI-failure reactions when the GitHub API was slow or
+        // rate-limited.
+        throw new Error("Failed to determine CI status", { cause: err });
       }
       if (checks.length === 0) return "none";
 
@@ -683,11 +687,24 @@ function createGitHubSCM(): SCM {
         isDraft: boolean;
       } = JSON.parse(raw);
 
-      // CI
-      const ciStatus = await this.getCISummary(pr);
-      const ciPassing = ciStatus === CI_STATUS.PASSING || ciStatus === CI_STATUS.NONE;
-      if (!ciPassing) {
-        blockers.push(`CI is ${ciStatus}`);
+      // CI — getCISummary may throw on transient errors; fall back to
+      // mergeStateStatus which GitHub computes server-side.
+      let ciPassing: boolean;
+      try {
+        const ciStatus = await this.getCISummary(pr);
+        ciPassing = ciStatus === CI_STATUS.PASSING || ciStatus === CI_STATUS.NONE;
+        if (!ciPassing) {
+          blockers.push(`CI is ${ciStatus}`);
+        }
+      } catch {
+        // Can't fetch CI checks — use mergeStateStatus as a proxy.
+        // UNSTABLE means required checks are failing; anything else
+        // means we simply don't know, so assume not-passing.
+        const mergeState = (data.mergeStateStatus ?? "").toUpperCase();
+        ciPassing = mergeState !== "UNSTABLE" && mergeState !== "BLOCKED";
+        if (!ciPassing) {
+          blockers.push("CI is failing");
+        }
       }
 
       // Reviews

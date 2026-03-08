@@ -292,8 +292,9 @@ describe("SessionCard", () => {
   });
 
   it("shows CI status unknown when ciStatus is failing but no failed checks", () => {
-    // This happens when GitHub API fails - getCISummary returns "failing"
-    // but getCIChecks returns empty array
+    // This can happen if ciChecks were filtered or if the data is stale.
+    // (Previously getCISummary returned "failing" on fetch errors, but now
+    // it throws, so enrichSessionPR defaults to "none" instead.)
     const pr = makePR({
       state: "open",
       ciStatus: "failing",
