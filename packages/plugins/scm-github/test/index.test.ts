@@ -439,9 +439,16 @@ describe("scm-github plugin", () => {
       expect(await scm.getCISummary(pr)).toBe("none");
     });
 
-    it('returns "failing" on error (fail-closed)', async () => {
-      mockGhError();
-      expect(await scm.getCISummary(pr)).toBe("failing");
+    it("throws on error so callers can distinguish fetch failure from actual CI failure", async () => {
+      mockGhError(); // getCIChecks fails
+      mockGh({ state: "OPEN" }); // getPRState fallback check
+      await expect(scm.getCISummary(pr)).rejects.toThrow("Failed to determine CI status");
+    });
+
+    it('returns "none" on error when PR is merged (not false-failing)', async () => {
+      mockGhError(); // getCIChecks fails
+      mockGh({ state: "MERGED" }); // getPRState fallback check
+      expect(await scm.getCISummary(pr)).toBe("none");
     });
 
     it('returns "none" when all checks are skipped', async () => {
@@ -906,13 +913,29 @@ describe("scm-github plugin", () => {
         mergeStateStatus: "UNSTABLE",
         isDraft: false,
       });
-      mockGhError("rate limited");
+      mockGhError("rate limited"); // getCIChecks throws → getCISummary throws
 
       const result = await scm.getMergeability(pr);
       expect(result.ciPassing).toBe(false);
       expect(result.mergeable).toBe(false);
       expect(result.blockers).toContain("CI is failing");
       expect(result.blockers).toContain("Required checks are failing");
+    });
+
+    it("treats CI as passing when fetch fails but mergeStateStatus is CLEAN", async () => {
+      mockGh({ state: "OPEN" }); // getPRState
+      mockGh({
+        mergeable: "MERGEABLE",
+        reviewDecision: "APPROVED",
+        mergeStateStatus: "CLEAN",
+        isDraft: false,
+      });
+      mockGhError("rate limited"); // getCIChecks throws → getCISummary throws
+
+      const result = await scm.getMergeability(pr);
+      expect(result.ciPassing).toBe(true);
+      // No "CI is failing" blocker when mergeStateStatus is CLEAN
+      expect(result.blockers).not.toContain("CI is failing");
     });
 
     it("reports changes requested as blockers", async () => {
